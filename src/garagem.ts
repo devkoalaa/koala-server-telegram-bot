@@ -424,10 +424,7 @@ export async function agoraMessage(): Promise<string> {
   }
   linhas.push("", `<b>💰 Próximo pagamento</b> (média ${brl(plano.esperado)})`);
   for (const l of plano.linhas) linhas.push(`• ${escapeHtml(l.rotulo)}: ${brl(l.valor)}${l.falta > 0.5 ? ` (faltam ${brl(l.falta)})` : ""}`);
-  if (plano.sobra > 0) {
-    const destino = plano.sobraPara === "fundo" ? " → fundo da troca" : plano.sobraPara === "reserva" ? " → reserva de emergência" : "";
-    linhas.push(`• Sobra${destino}: ${brl(plano.sobra)}`);
-  }
+  if (plano.sobra > 0) linhas.push(`• Fica na conta, para o dia a dia: ${brl(plano.sobra)}`);
   linhas.push("", `<a href="${APP_URL}">Abrir o Koala Bank</a>`);
   return linhas.join("\n");
 }
