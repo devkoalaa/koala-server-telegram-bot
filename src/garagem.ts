@@ -19,7 +19,7 @@ type Reserva = {
   cheia: boolean;
   /** Meta por semana. */
   semanal: number;
-  /** O que entrou nesta semana (já sem o que saiu) e quanto falta da meta da semana. */
+  /** O que entrou nesta semana, já sem o que saiu (negativo se saiu mais), e quanto falta para a reserva crescer a meta. */
   semana: { entrou: number; faltam: number };
   /** Quanto cabe tirar do saldo de hoje sem apertar as contas dos próximos 45 dias; null sem previsão. */
   cabe: number | null;
@@ -144,12 +144,12 @@ const reservaLinha = (rv: Reserva) => `<b>${brl(rv.saldo ?? 0)}</b> de ${brl(rv.
  */
 function pedidoReserva(rv: Reserva): string | null {
   if (rv.saldo === null || rv.cheia || rv.semanal <= 0) return null;
-  if (rv.semana.faltam <= 0) return `A meta da semana da reserva já está batida ✅ (${brl(rv.semana.entrou)} guardados).`;
+  if (rv.semana.faltam <= 0) return `A meta da semana da reserva já está batida ✅ (${brl(Math.max(0, rv.semana.entrou))} guardados).`;
   if (rv.sugerido <= 0) return "Hoje não cabe separar nada para a reserva sem apertar as contas: elas vêm primeiro.";
   const cabeMenos = rv.sugerido < rv.semana.faltam;
   return (
     `Separe <b>${brl(rv.sugerido)}</b> no cofrinho <b>Emergências</b>` +
-    (cabeMenos ? ` (a meta da semana é ${brl(rv.semanal)}, mas é o que cabe hoje sem apertar as contas).` : " pra fechar a semana da reserva.")
+    (cabeMenos ? ` (faltam ${brl(rv.semana.faltam)} na semana, mas é o que cabe hoje sem apertar as contas).` : " pra fechar a semana da reserva.")
   );
 }
 
@@ -256,7 +256,11 @@ export async function lembreteSemana(): Promise<string | null> {
     if (rv.saldo === null || rv.semana.faltam <= 0 || rv.sugerido <= 0) return null;
     return [
       `🛟 <b>Faltam ${brl(rv.semana.faltam)} para a meta da semana</b> da reserva de emergência.`,
-      rv.semana.entrou > 0 ? `Já entrou ${brl(rv.semana.entrou)} de ${brl(rv.semanal)}.` : "Ainda não apareceu nada nesta semana.",
+      rv.semana.entrou > 0
+        ? `Já entrou ${brl(rv.semana.entrou)} de ${brl(rv.semanal)}.`
+        : rv.semana.entrou < 0
+          ? `Nesta semana saíram ${brl(-rv.semana.entrou)} a mais do que entraram.`
+          : "Ainda não apareceu nada nesta semana.",
       ...(rv.sugerido < rv.semana.faltam ? [`Sem apertar as contas, cabe separar <b>${brl(rv.sugerido)}</b> agora.`] : []),
       "",
       `Reserva: ${reservaLinha(rv)}${rv.previsao ? ` · completa em ${rv.previsao} nesse ritmo` : ""}`,
