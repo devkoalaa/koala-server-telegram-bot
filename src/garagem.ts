@@ -21,7 +21,7 @@ type Reserva = {
   semanal: number;
   /** O que entrou nesta semana (já sem o que saiu) e quanto falta da meta da semana. */
   semana: { entrou: number; faltam: number };
-  /** Quanto dá para guardar por pagamento sem a conta ficar negativa em 30 dias; null sem previsão. */
+  /** Quanto cabe tirar do saldo de hoje sem apertar as contas dos próximos 45 dias; null sem previsão. */
   cabe: number | null;
   /** Quanto separar agora: o que falta da semana, limitado ao que cabe. */
   sugerido: number;
@@ -29,7 +29,25 @@ type Reserva = {
   previsao: string | null;
 };
 
+/** O retrato de hoje, igual ao card Hoje do app (planoDeHoje). null sem dados do banco. */
+type Hoje = {
+  saldo: number;
+  /** Dia do próximo pagamento (ou 7 dias, se não há previsão). */
+  ate: string;
+  dias: number;
+  temPagamento: boolean;
+  normalDia: number;
+  abertas: { nome: string; valor: number; vence: string | null; tipo: string; separado: boolean; cofrinho: string | null; antes: boolean; atrasada: boolean }[];
+  daConta: number;
+  noCofrinho: number;
+  guardar: { alvo: "reserva" | "fundo" | null; meta: number; faltamSemana: number; cabe: number; agora: number; depois: number };
+  podeGastar: number;
+  porDia: number;
+  fatura: { nome: string; valor: number; vence: string; estimado: boolean; sobraDepois: number | null } | null;
+};
+
 type Resumo = {
+  hoje: Hoje | null;
   /** Para onde vai o que se guarda agora. */
   guardar: "reserva" | "fundo" | null;
   reserva: Reserva;
@@ -127,11 +145,11 @@ const reservaLinha = (rv: Reserva) => `<b>${brl(rv.saldo ?? 0)}</b> de ${brl(rv.
 function pedidoReserva(rv: Reserva): string | null {
   if (rv.saldo === null || rv.cheia || rv.semanal <= 0) return null;
   if (rv.semana.faltam <= 0) return `A meta da semana da reserva já está batida ✅ (${brl(rv.semana.entrou)} guardados).`;
-  if (rv.sugerido <= 0) return "Nesta semana as contas vêm primeiro: não precisa separar nada para a reserva agora.";
+  if (rv.sugerido <= 0) return "Hoje não cabe separar nada para a reserva sem apertar as contas: elas vêm primeiro.";
   const cabeMenos = rv.sugerido < rv.semana.faltam;
   return (
     `Separe <b>${brl(rv.sugerido)}</b> no cofrinho <b>Emergências</b>` +
-    (cabeMenos ? ` (a meta da semana é ${brl(rv.semanal)}, mas é o que cabe com as contas dos próximos 30 dias).` : " pra fechar a semana da reserva.")
+    (cabeMenos ? ` (a meta da semana é ${brl(rv.semanal)}, mas é o que cabe hoje sem apertar as contas).` : " pra fechar a semana da reserva.")
   );
 }
 
@@ -239,7 +257,7 @@ export async function lembreteSemana(): Promise<string | null> {
     return [
       `🛟 <b>Faltam ${brl(rv.semana.faltam)} para a meta da semana</b> da reserva de emergência.`,
       rv.semana.entrou > 0 ? `Já entrou ${brl(rv.semana.entrou)} de ${brl(rv.semanal)}.` : "Ainda não apareceu nada nesta semana.",
-      ...(rv.sugerido < rv.semana.faltam ? [`Com as contas dos próximos 30 dias, cabe separar <b>${brl(rv.sugerido)}</b> agora.`] : []),
+      ...(rv.sugerido < rv.semana.faltam ? [`Sem apertar as contas, cabe separar <b>${brl(rv.sugerido)}</b> agora.`] : []),
       "",
       `Reserva: ${reservaLinha(rv)}${rv.previsao ? ` · completa em ${rv.previsao} nesse ritmo` : ""}`,
       "<i>Se você já guardou hoje, ignore: o banco mostra com um dia de atraso.</i>",
@@ -344,24 +362,59 @@ export async function avisosOpenFinance(): Promise<string | null> {
   return blocos.length ? blocos.join("\n\n") : null;
 }
 
+const diaSemana = (iso: string) => new Intl.DateTimeFormat("pt-BR", { weekday: "short", timeZone: "UTC" }).format(new Date(iso + "T12:00:00Z")).replace(".", "");
+
+/** Bloco "Hoje": quanto dá para gastar e o que fazer, na ordem. */
+function blocoHoje(h: Hoje): string[] {
+  const ate = `${diaSemana(h.ate)}, ${diaMes(h.ate)}`;
+  const destino = h.guardar.alvo === "fundo" ? "o fundo da troca" : "a reserva";
+  const deOnde = (i: Hoje["abertas"][number]) => (i.separado ? `no cofrinho ${escapeHtml(i.cofrinho ?? "")}` : i.antes ? "sai da conta" : "sai dos próximos pagamentos");
+  const quando = (i: Hoje["abertas"][number]) => (i.atrasada ? `venceu ${diaMes(i.vence!)}` : i.vence ? `vence ${diaMes(i.vence)}` : "sem dia");
+  const linhas = [
+    "<b>📍 Hoje</b>",
+    h.podeGastar < 0
+      ? `⚠️ <b>Faltam ${brl(-h.podeGastar)}</b> para as contas até ${ate}.`
+      : `Pode gastar <b>${brl(h.podeGastar)}</b> até ${ate}${h.temPagamento ? " (próximo pagamento)" : ""}: ${brl(h.porDia)} por dia, seu normal é ${brl(h.normalDia)}.`,
+    `Na conta ${brl(h.saldo)} · contas até lá ${brl(h.daConta)}${h.noCofrinho ? ` (+ ${brl(h.noCofrinho)} já em cofrinho)` : ""} · separar ${brl(h.guardar.agora)}`,
+    "",
+    "<b>O que fazer</b>",
+  ];
+  const contas = h.abertas.filter((i) => i.tipo !== "fatura");
+  for (const i of contas.filter((c) => c.antes)) linhas.push(`• Pagar ${escapeHtml(i.nome)}: ${brl(i.valor)} · ${quando(i)} · ${deOnde(i)}`);
+  const g = h.guardar;
+  if (g.agora > 0) linhas.push(`• Separar <b>${brl(g.agora)}</b> para ${destino}${g.depois > 0 ? ` (os outros ${brl(g.depois)} da semana, no próximo pagamento)` : ""}`);
+  else if (g.faltamSemana > 0) linhas.push(`• Nada para separar hoje: ${h.temPagamento ? `espere o pagamento de ${ate}` : "as contas vêm primeiro"}`);
+  else if (g.alvo && g.meta > 0) linhas.push("• Meta da semana de guardar batida ✅");
+  for (const i of contas.filter((c) => !c.antes)) linhas.push(`• Depois: ${escapeHtml(i.nome)}: ${brl(i.valor)} · ${quando(i)} · ${deOnde(i)}`);
+  if (h.fatura) {
+    const f = h.fatura;
+    const situacao = f.sobraDepois === null ? "" : f.sobraDepois < 0 ? ` · ⚠️ faltam ${brl(-f.sobraDepois)}` : " · coberta pelos próximos pagamentos";
+    linhas.push(`• ${escapeHtml(f.nome)}: ${f.estimado ? "~" : ""}${brl(f.valor)} · vence ${diaMes(f.vence)}${situacao}`);
+  }
+  return linhas;
+}
+
 type Agora = {
+  fundo: Resumo;
   agenda: { tipo: string; titulo: string; detalhe?: string; valor?: number; dias?: number }[];
   plano: { esperado: number; linhas: { rotulo: string; valor: number; falta: number }[]; sobra: number; sobraPara: "reserva" | "fundo" | null };
 };
 
 /** /agora: o que fazer e para onde vai o próximo pagamento. */
 export async function agoraMessage(): Promise<string> {
-  const { agenda, plano } = await chamar<Agora>("GET", "/api/agora");
+  const { agenda, plano, fundo } = await chamar<Agora>("GET", "/api/agora");
   const prazo = (d?: number) =>
     d === undefined ? "" : d < 0 ? ` · venceu há ${-d} dia(s)` : d === 0 ? " · vence hoje" : ` · vence em ${d} dia${d === 1 ? "" : "s"}`;
   const [agora, ...resto] = agenda;
+  const topo = fundo.hoje ? [...blocoHoje(fundo.hoje), ""] : [];
   const linhas = agora
     ? [
-        "<b>👉 Agora</b>",
+        ...topo,
+        "<b>👉 Passo do plano</b>",
         `<b>${escapeHtml(agora.titulo)}</b>${agora.valor ? ` — ${brl(agora.valor)}` : ""}${prazo(agora.dias)}`,
         ...(agora.detalhe ? [escapeHtml(agora.detalhe)] : []),
       ]
-    : ["<b>👉 Agora</b>", "Tudo em dia 🎉"];
+    : [...topo, "<b>👉 Passo do plano</b>", "Tudo em dia 🎉"];
   if (resto.length) {
     linhas.push("", "<b>Depois</b>", ...resto.map((i) => `• ${escapeHtml(i.titulo)}${i.valor ? ` — ${brl(i.valor)}` : ""}${prazo(i.dias)}`));
   }
