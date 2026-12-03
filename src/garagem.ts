@@ -1,13 +1,38 @@
 import { config } from "./config.ts";
 import { escapeHtml } from "./format.ts";
 
-// Garagem (fundo da troca de carro, bank.devkoala.com). O bot chama a API
+// Koala Bank (ex-Garagem, bank.devkoala.com): reserva de emergência, fundo da
+// troca de carro e avisos do banco. O que o bot cobra é o que o plano manda
+// guardar agora ("guardar" do resumo): a reserva até a meta e, só depois dela, o
+// fundo da troca. O bot chama a API
 // do app pela rede interna "db" com a chave GARAGEM_BOT_CHAVE. As contas ficam
 // no app (public/calculo.js, servido em /api/resumo); aqui só formatamos.
 
 const APP_URL = "https://bank.devkoala.com";
 
+type Reserva = {
+  /** Saldo do cofrinho Emergências; null sem dados do banco. */
+  saldo: number | null;
+  meta: number;
+  falta: number;
+  pct: number;
+  cheia: boolean;
+  /** Meta por semana. */
+  semanal: number;
+  /** O que entrou nesta semana (já sem o que saiu) e quanto falta da meta da semana. */
+  semana: { entrou: number; faltam: number };
+  /** Quanto dá para guardar por pagamento sem a conta ficar negativa em 30 dias; null sem previsão. */
+  cabe: number | null;
+  /** Quanto separar agora: o que falta da semana, limitado ao que cabe. */
+  sugerido: number;
+  semanas: number | null;
+  previsao: string | null;
+};
+
 type Resumo = {
+  /** Para onde vai o que se guarda agora. */
+  guardar: "reserva" | "fundo" | null;
+  reserva: Reserva;
   fundo: number;
   /** Cofrinho do Mercado Pago lido pelo Open Finance, quando escolhido no app. */
   cofrinho: { nome: string; saldo: number; lidoEm: string } | null;
@@ -26,6 +51,7 @@ type Aporte = { id: string; data: string; valor: number; nota: string };
 type Aviso =
   | { tipo: "entrada"; dados: { valor: number; data: string; de: string; conta: string } }
   | { tipo: "aporte"; dados: { valor: number; data: string; cofrinho: string } }
+  | { tipo: "reserva"; dados: { valor: number; data: string; cofrinho: string } }
   | { tipo: "compra"; dados: { valor: number; data: string; loja: string; parcela: string | null; cartao: string } }
   | { tipo: "conexao"; dados: { status: string; contas: string[] } }
   | { tipo: "consentimento"; dados: { ate: string; contas: string[] } };
@@ -89,6 +115,52 @@ export function valorENota(args: string): { valor: number | null; nota: string }
   return { valor: parseValor(partes[0]), nota: partes.slice(1).join(" ").slice(0, 200) };
 }
 
+const num = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+
+/** "R$ 301 de R$ 5.000 (6%)" */
+const reservaLinha = (rv: Reserva) => `<b>${brl(rv.saldo ?? 0)}</b> de ${brl(rv.meta)} (${Math.round(rv.pct * 100)}%)`;
+
+/**
+ * O que fazer pela reserva nesta semana, numa frase. null quando não há o que
+ * cobrar (reserva completa, sem dados do banco ou sem meta por semana).
+ */
+function pedidoReserva(rv: Reserva): string | null {
+  if (rv.saldo === null || rv.cheia || rv.semanal <= 0) return null;
+  if (rv.semana.faltam <= 0) return `A meta da semana da reserva já está batida ✅ (${brl(rv.semana.entrou)} guardados).`;
+  if (rv.sugerido <= 0) return "Nesta semana as contas vêm primeiro: não precisa separar nada para a reserva agora.";
+  const cabeMenos = rv.sugerido < rv.semana.faltam;
+  return (
+    `Separe <b>${brl(rv.sugerido)}</b> no cofrinho <b>Emergências</b>` +
+    (cabeMenos ? ` (a meta da semana é ${brl(rv.semanal)}, mas é o que cabe com as contas dos próximos 30 dias).` : " pra fechar a semana da reserva.")
+  );
+}
+
+/** /reserva: como está a reserva de emergência. */
+export async function reservaMessage(): Promise<string> {
+  const r = await chamar<Resumo>("GET", "/api/resumo");
+  const rv = r.reserva;
+  if (rv.saldo === null) {
+    return ["<b>🛟 Reserva de emergência</b>", "", "Sem dados do banco agora. Veja a conexão do Open Finance no app.", "", `<a href="${APP_URL}/#/reserva">Abrir o Koala Bank</a>`].join("\n");
+  }
+  const linhas = ["<b>🛟 Reserva de emergência</b>", "", `${barra(rv.pct)} ${reservaLinha(rv)}`];
+  if (rv.cheia) linhas.push("✅ Completa. Só mexa nela para emergência de verdade.");
+  else {
+    linhas.push(`Faltam ${brl(rv.falta)}`);
+    if (rv.semanal > 0) {
+      linhas.push(
+        `No ritmo do plano (${brl(rv.semanal)} por semana): <b>${rv.previsao}</b>${rv.semanas ? `, em ${rv.semanas} semana${rv.semanas > 1 ? "s" : ""}` : ""}`,
+        "",
+        `Semana: ${brl(rv.semana.entrou)} de ${brl(rv.semanal)}`,
+      );
+      const pedido = pedidoReserva(rv);
+      if (pedido) linhas.push(pedido);
+    }
+    linhas.push("", "<i>O banco mostra os movimentos do cofrinho com um dia de atraso.</i>");
+  }
+  linhas.push("", `<a href="${APP_URL}/#/reserva">Abrir o Koala Bank</a>`);
+  return linhas.join("\n");
+}
+
 export async function registrarAporte(valor: number, nota: string): Promise<{ aporte: Aporte; html: string }> {
   const aporte = await chamar<Aporte>("POST", "/api/aportes", { valor, data: hojeSP(), nota });
   const r = await chamar<Resumo>("GET", "/api/resumo");
@@ -104,10 +176,12 @@ export async function registrarAporte(valor: number, nota: string): Promise<{ ap
     `Poder de compra: <b>${brl(r.poder)}</b> de ${brl(r.meta)}`,
     r.previsao.mes ? `Previsão: <b>${r.previsao.mes}</b>` : "Previsão: mais de 10 anos no ritmo atual",
   ];
-  if (bateuAgora) {
+  if (r.guardar === "fundo" && bateuAgora) {
     linhas.push("", `✅ <b>Meta da semana batida!</b>${s.seguidas > 1 ? ` ${s.seguidas} semanas seguidas 🔥` : ""}`);
-  } else if (valor > 0 && s.faltam > 0) {
+  } else if (r.guardar === "fundo" && valor > 0 && s.faltam > 0) {
     linhas.push("", `Faltam ${brl(s.faltam)} para fechar a semana.`);
+  } else if (r.guardar === "reserva" && valor > 0) {
+    linhas.push("", `<i>Isto foi para o fundo da troca. A prioridade agora é a reserva de emergência: ${brl(r.reserva.saldo ?? 0)} de ${brl(r.reserva.meta)}.</i>`);
   }
   if (r.cofrinho) {
     linhas.push("", `<i>Quando o movimento aparecer no cofrinho ${escapeHtml(r.cofrinho.nome)}, ele é ligado a este lançamento.</i>`);
@@ -143,17 +217,35 @@ export async function fundoMessage(): Promise<string> {
       ? `Previsão: <b>${r.previsao.mes}</b>${r.previsao.meses ? ` (${r.previsao.meses} meses)` : ""}`
       : "Previsão: mais de 10 anos no ritmo atual",
     "",
-    `Semana: ${semana}`,
-    s.seguidas > 0 ? `Sequência: ${s.seguidas} semana${s.seguidas > 1 ? "s" : ""} 🔥` : "Sequência: começa nesta semana",
+    ...(r.guardar === "fundo"
+      ? [`Semana: ${semana}`, s.seguidas > 0 ? `Sequência: ${s.seguidas} semana${s.seguidas > 1 ? "s" : ""} 🔥` : "Sequência: começa nesta semana"]
+      : [`⏸ Em espera: primeiro a reserva de emergência (${brl(r.reserva.saldo ?? 0)} de ${brl(r.reserva.meta)}). Veja em /reserva.`]),
     `Parcelas do Uno: faltam ${r.parcelas.restantes} de ${r.parcelas.total}`,
     "",
-    `<a href="${APP_URL}">Abrir o Garagem</a>`,
+    `<a href="${APP_URL}">Abrir o Koala Bank</a>`,
   ].join("\n");
 }
 
-/** Lembrete de sexta: só quando a semana ainda não fechou. */
+/**
+ * Lembrete de sexta: só quando a semana do que o plano manda guardar ainda não
+ * fechou. Com a reserva incompleta, é dela; o fundo da troca só volta depois.
+ */
 export async function lembreteSemana(): Promise<string | null> {
   const r = await chamar<Resumo>("GET", "/api/resumo");
+  if (r.guardar === "reserva") {
+    const rv = r.reserva;
+    // Sem saldo lido, semana batida ou sem folga nas contas: nada a cobrar.
+    if (rv.saldo === null || rv.semana.faltam <= 0 || rv.sugerido <= 0) return null;
+    return [
+      `🛟 <b>Faltam ${brl(rv.semana.faltam)} para a meta da semana</b> da reserva de emergência.`,
+      rv.semana.entrou > 0 ? `Já entrou ${brl(rv.semana.entrou)} de ${brl(rv.semanal)}.` : "Ainda não apareceu nada nesta semana.",
+      ...(rv.sugerido < rv.semana.faltam ? [`Com as contas dos próximos 30 dias, cabe separar <b>${brl(rv.sugerido)}</b> agora.`] : []),
+      "",
+      `Reserva: ${reservaLinha(rv)}${rv.previsao ? ` · completa em ${rv.previsao} nesse ritmo` : ""}`,
+      "<i>Se você já guardou hoje, ignore: o banco mostra com um dia de atraso.</i>",
+    ].join("\n");
+  }
+  if (r.guardar !== "fundo") return null;
   const s = r.semana;
   if (s.faltam === 0) return null;
   return [
@@ -164,7 +256,7 @@ export async function lembreteSemana(): Promise<string | null> {
         ? `Já entrou ${brl(s.valor)} de ${brl(s.meta)}.`
         : "Ainda não entrou nada nesta semana.",
     "",
-    `Responda com <code>/guardar ${s.faltam.toLocaleString("pt-BR")}</code> quando separar o dinheiro.`,
+    `Responda com <code>/guardar ${num(s.faltam)}</code> quando separar o dinheiro.`,
   ].join("\n");
 }
 
@@ -184,9 +276,30 @@ export async function avisosOpenFinance(): Promise<string | null> {
     const linhas = entradas.map(
       ({ dados: d }) => `💸 Caiu <b>${brl(d.valor)}</b> no ${escapeHtml(d.conta)} — Pix de ${escapeHtml(d.de)} (${diaMes(d.data)})`,
     );
-    if (s.faltam === 0) linhas.push("A semana do fundo já está batida ✅");
-    else if (r.cofrinho) linhas.push(`Separe <b>${brl(s.faltam)}</b> no cofrinho <b>${escapeHtml(r.cofrinho.nome)}</b> pra fechar a semana.`);
-    else linhas.push(`Guardou? Registre com <code>/guardar ${s.faltam.toLocaleString("pt-BR")}</code>.`);
+    if (r.guardar === "reserva") {
+      const pedido = pedidoReserva(r.reserva);
+      if (pedido) linhas.push(pedido, `Reserva: ${reservaLinha(r.reserva)}`);
+    } else if (r.guardar === "fundo") {
+      if (s.faltam === 0) linhas.push("A semana do fundo já está batida ✅");
+      else if (r.cofrinho) linhas.push(`Separe <b>${brl(s.faltam)}</b> no cofrinho <b>${escapeHtml(r.cofrinho.nome)}</b> pra fechar a semana.`);
+      else linhas.push(`Guardou? Registre com <code>/guardar ${num(s.faltam)}</code>.`);
+    }
+    blocos.push(linhas.join("\n"));
+  }
+
+  const naReserva = avisos.filter((a) => a.tipo === "reserva");
+  if (naReserva.length) {
+    const rv = r.reserva;
+    const linhas = naReserva.map(({ dados: d }) =>
+      d.valor > 0
+        ? `🛟 <b>${brl(d.valor)}</b> entrou na reserva de emergência (${diaMes(d.data)})`
+        : `↩️ <b>${brl(-d.valor)}</b> saiu da reserva de emergência (${diaMes(d.data)})`,
+    );
+    if (rv.saldo !== null) {
+      linhas.push("", `${barra(rv.pct)} ${reservaLinha(rv)}`);
+      if (rv.cheia) linhas.push("✅ Reserva completa!");
+      else if (rv.semanal > 0) linhas.push(rv.semana.faltam <= 0 ? "Meta da semana batida ✅" : `Semana: ${brl(rv.semana.entrou)} de ${brl(rv.semanal)}`);
+    }
     blocos.push(linhas.join("\n"));
   }
 
@@ -198,9 +311,9 @@ export async function avisosOpenFinance(): Promise<string | null> {
         : `↩️ <b>${brl(-d.valor)}</b> saiu do cofrinho ${escapeHtml(d.cofrinho)} (${diaMes(d.data)})`,
     );
     linhas.push(
-      "Registrado no Garagem automaticamente.",
+      "Registrado no fundo da troca automaticamente.",
       "",
-      `${barra(r.pct)} ${Math.round(r.pct * 100)}% da meta · semana ${s.faltam === 0 ? "batida ✅" : `faltam ${brl(s.faltam)}`}`,
+      `${barra(r.pct)} ${Math.round(r.pct * 100)}% da meta` + (r.guardar === "fundo" ? ` · semana ${s.faltam === 0 ? "batida ✅" : `faltam ${brl(s.faltam)}`}` : ""),
     );
     blocos.push(linhas.join("\n"));
   }
@@ -211,7 +324,7 @@ export async function avisosOpenFinance(): Promise<string | null> {
       ({ dados: d }) =>
         `💳 <b>${brl(d.valor)}</b> no cartão — ${escapeHtml(d.loja)}${d.parcela ? ` (parcela ${d.parcela})` : ""} · ${diaMes(d.data)}`,
     );
-    linhas.push("Isso estava no dinheiro livre da semana? Veja em “Esta semana” no Garagem.");
+    linhas.push("Isso estava no dinheiro livre da semana? Veja em “Esta semana” no Koala Bank.");
     blocos.push(linhas.join("\n"));
   }
 
@@ -233,7 +346,7 @@ export async function avisosOpenFinance(): Promise<string | null> {
 
 type Agora = {
   agenda: { tipo: string; titulo: string; detalhe?: string; valor?: number; dias?: number }[];
-  plano: { esperado: number; linhas: { rotulo: string; valor: number; falta: number }[]; sobra: number };
+  plano: { esperado: number; linhas: { rotulo: string; valor: number; falta: number }[]; sobra: number; sobraPara: "reserva" | "fundo" | null };
 };
 
 /** /agora: o que fazer e para onde vai o próximo pagamento. */
@@ -254,7 +367,10 @@ export async function agoraMessage(): Promise<string> {
   }
   linhas.push("", `<b>💰 Próximo pagamento</b> (média ${brl(plano.esperado)})`);
   for (const l of plano.linhas) linhas.push(`• ${escapeHtml(l.rotulo)}: ${brl(l.valor)}${l.falta > 0.5 ? ` (faltam ${brl(l.falta)})` : ""}`);
-  if (plano.sobra > 0) linhas.push(`• Sobra → fundo da troca: ${brl(plano.sobra)}`);
-  linhas.push("", `<a href="${APP_URL}">Abrir o Garagem</a>`);
+  if (plano.sobra > 0) {
+    const destino = plano.sobraPara === "fundo" ? " → fundo da troca" : plano.sobraPara === "reserva" ? " → reserva de emergência" : "";
+    linhas.push(`• Sobra${destino}: ${brl(plano.sobra)}`);
+  }
+  linhas.push("", `<a href="${APP_URL}">Abrir o Koala Bank</a>`);
   return linhas.join("\n");
 }

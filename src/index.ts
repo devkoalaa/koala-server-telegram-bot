@@ -25,6 +25,7 @@ import {
   fundoMessage,
   garagemAtivo,
   lembreteSemana,
+  reservaMessage,
   pagarParcela,
   registrarAporte,
   valorENota,
@@ -54,7 +55,8 @@ const COMMANDS = [
   { command: "semana", description: "Resumo da semana de treinos no Koala Fit" },
   { command: "dieta", description: "O que você comeu hoje e quanto falta para as metas" },
   { command: "produtos", description: "Produtos com rótulo cadastrado (marque o que acabou)" },
-  { command: "agora", description: "O que fazer agora e para onde vai o próximo pagamento (Garagem)" },
+  { command: "agora", description: "O que fazer agora e para onde vai o próximo pagamento (Koala Bank)" },
+  { command: "reserva", description: "Como está a reserva de emergência e quanto separar nesta semana" },
   { command: "guardar", description: "Guarda dinheiro no fundo da troca — ex.: /guardar 1000 semana automotiva" },
   { command: "retirar", description: "Tira dinheiro do fundo — ex.: /retirar 800 serasa" },
   { command: "fundo", description: "Como está o fundo da troca de carro (Garagem)" },
@@ -106,7 +108,7 @@ bot.command(["start", "help"], (ctx) =>
       "",
       ...COMMANDS.map((c) => `/${c.command} — ${escapeHtml(c.description)}`),
       "",
-      "💰 Garagem: /agora, /guardar, /retirar, /fundo e /parcela.",
+      "💰 Koala Bank: /agora, /reserva, /fundo, /guardar, /retirar e /parcela.",
       "🍽️ Mande o que comeu ou bebeu, em texto ou foto (com ou sem descrição), para registrar no diário.",
       "📦 Mande a foto da tabela nutricional de um produto para cadastrar; depois é só citar ele.",
       "⚖️ Mande o print do relatório da balança (de preferência como arquivo) para salvar no Koala Fit.",
@@ -225,6 +227,10 @@ bot.command("retirar", (ctx) =>
 
 bot.command("agora", (ctx) =>
   withErrors(ctx, async () => reply(ctx, garagemAtivo() ? await agoraMessage() : SEM_GARAGEM)),
+);
+
+bot.command("reserva", (ctx) =>
+  withErrors(ctx, async () => reply(ctx, garagemAtivo() ? await reservaMessage() : SEM_GARAGEM)),
 );
 
 bot.command("fundo", (ctx) =>
@@ -599,7 +605,7 @@ startScheduler([
     run: async () => sendToOwner(await weeklySummary()),
   },
   {
-    name: "lembrete do fundo da troca",
+    name: "lembrete de guardar da semana (reserva de emergência)",
     ...parseTime(config.garagemReminderTime),
     weekday: 5,
     run: async () => {
