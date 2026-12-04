@@ -19,18 +19,11 @@ import {
 import { doseReminder, dosesSummary, logDose, parseDose, undoDose } from "./doses.ts";
 import { escapeHtml } from "./format.ts";
 import {
-  agoraMessage,
   avisosOpenFinance,
-  desfazerAporte,
-  fundoMessage,
   garagemAtivo,
   desfazerGasto,
   lancarGasto,
   lembreteSemana,
-  reservaMessage,
-  pagarParcela,
-  registrarAporte,
-  valorENota,
 } from "./garagem.ts";
 import { startNotifyServer } from "./notify-server.ts";
 import {
@@ -57,12 +50,6 @@ const COMMANDS = [
   { command: "semana", description: "Resumo da semana de treinos no Koala Fit" },
   { command: "dieta", description: "O que você comeu hoje e quanto falta para as metas" },
   { command: "produtos", description: "Produtos com rótulo cadastrado (marque o que acabou)" },
-  { command: "agora", description: "O que fazer agora e para onde vai o próximo pagamento (Koala Bank)" },
-  { command: "reserva", description: "Como está a reserva de emergência e quanto separar nesta semana" },
-  { command: "guardar", description: "Guarda dinheiro no fundo da troca — ex.: /guardar 1000 semana automotiva" },
-  { command: "retirar", description: "Tira dinheiro do fundo — ex.: /retirar 800 serasa" },
-  { command: "fundo", description: "Como está o fundo da troca de carro (Garagem)" },
-  { command: "parcela", description: "Marca uma parcela do Uno como paga" },
   { command: "rp", description: "Koala RP Lab (FiveM): quem está online e a versão" },
   { command: "cs2", description: "CS2 Recap: contas, uso, partidas e integrações" },
   { command: "claude", description: "Pergunta ao Claude sobre o código dos projetos (só leitura)" },
@@ -110,7 +97,6 @@ bot.command(["start", "help"], (ctx) =>
       "",
       ...COMMANDS.map((c) => `/${c.command} — ${escapeHtml(c.description)}`),
       "",
-      "💰 Koala Bank: /agora, /reserva, /fundo, /guardar, /retirar e /parcela.",
       "🍽️ Mande o que comeu ou bebeu, em texto ou foto (com ou sem descrição), para registrar no diário.",
       "💳 Mande o print da notificação de uma compra ou Pix (ou escreva o gasto) para lançar no Koala Bank na hora.",
       "📦 Mande a foto da tabela nutricional de um produto para cadastrar; depois é só citar ele.",
@@ -193,97 +179,9 @@ bot.callbackQuery(/^product-undo:([0-9a-f-]{36})$/, (ctx) =>
   }),
 );
 
-// ---------- Garagem (fundo da troca de carro) ----------
+// ---------- Koala Bank: só avisos automáticos e gastos lidos de print (sem comandos) ----------
 
 const SEM_GARAGEM = "⚠️ Garagem não configurado: falta GARAGEM_BOT_CHAVE no .env do bot.";
-
-const atalhosGuardar = () =>
-  new InlineKeyboard()
-    .text("R$ 500", "garagem-guardar:500")
-    .text("R$ 1.000", "garagem-guardar:1000")
-    .text("R$ 1.500", "garagem-guardar:1500");
-
-async function guardar(ctx: Context, valor: number, nota: string) {
-  const { aporte, html } = await registrarAporte(valor, nota);
-  await reply(ctx, html, new InlineKeyboard().text("↩️ Desfazer", `garagem-desfazer:${aporte.id}`));
-}
-
-bot.command("guardar", (ctx) =>
-  withErrors(ctx, async () => {
-    if (!garagemAtivo()) return reply(ctx, SEM_GARAGEM);
-    const { valor, nota } = valorENota(ctx.match);
-    if (valor === null) {
-      return reply(ctx, "Quanto guardar? Toque num valor ou mande <code>/guardar 1000 semana automotiva</code>.", atalhosGuardar());
-    }
-    await guardar(ctx, valor, nota);
-  }),
-);
-
-bot.command("retirar", (ctx) =>
-  withErrors(ctx, async () => {
-    if (!garagemAtivo()) return reply(ctx, SEM_GARAGEM);
-    const { valor, nota } = valorENota(ctx.match);
-    if (valor === null) return reply(ctx, "Uso: <code>/retirar 800 serasa</code>");
-    await guardar(ctx, -valor, nota);
-  }),
-);
-
-bot.command("agora", (ctx) =>
-  withErrors(ctx, async () => reply(ctx, garagemAtivo() ? await agoraMessage() : SEM_GARAGEM)),
-);
-
-bot.command("reserva", (ctx) =>
-  withErrors(ctx, async () => reply(ctx, garagemAtivo() ? await reservaMessage() : SEM_GARAGEM)),
-);
-
-bot.command("fundo", (ctx) =>
-  withErrors(ctx, async () => reply(ctx, garagemAtivo() ? await fundoMessage() : SEM_GARAGEM)),
-);
-
-bot.command("parcela", (ctx) =>
-  withErrors(ctx, async () => {
-    if (!garagemAtivo()) return reply(ctx, SEM_GARAGEM);
-    await reply(
-      ctx,
-      "Marcar <b>uma parcela do Uno</b> como paga?",
-      new InlineKeyboard().text("✅ Paguei", "garagem-parcela:1").text("Cancelar", "cancel"),
-    );
-  }),
-);
-
-bot.callbackQuery(/^garagem-guardar:(\d+)$/, (ctx) =>
-  withErrors(ctx, async () => {
-    await ctx.answerCallbackQuery();
-    await ctx.editMessageReplyMarkup();
-    await guardar(ctx, Number(ctx.match[1]), "");
-  }),
-);
-
-bot.callbackQuery(/^garagem-desfazer:(.+)$/, (ctx) =>
-  withErrors(ctx, async () => {
-    await desfazerAporte(ctx.match[1]);
-    await ctx.answerCallbackQuery({ text: "Desfeito" });
-    await ctx.editMessageText("↩️ Lançamento desfeito — nada ficou no fundo.");
-  }),
-);
-
-bot.callbackQuery(/^garagem-parcela:(1|-1)$/, (ctx) =>
-  withErrors(ctx, async () => {
-    const pagas = ctx.match[1] === "1" ? 1 : -1;
-    const { restantes, total } = await pagarParcela(pagas);
-    await ctx.answerCallbackQuery();
-    const texto =
-      pagas === -1
-        ? `↩️ Desfeito. Faltam <b>${restantes}</b> de ${total} parcelas.`
-        : restantes === 0
-          ? "🎉 <b>Uno quitado!</b> Daqui pra frente a parcela vai pro fundo."
-          : `✅ Parcela marcada. Faltam <b>${restantes}</b> de ${total}.`;
-    await ctx.editMessageText(texto, {
-      parse_mode: "HTML",
-      reply_markup: pagas === 1 ? new InlineKeyboard().text("↩️ Desfazer", "garagem-parcela:-1") : undefined,
-    });
-  }),
-);
 
 bot.command("claude", async (ctx) => {
   const prompt = ctx.match.trim();
