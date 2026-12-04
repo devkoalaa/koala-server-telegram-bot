@@ -63,14 +63,21 @@ const PurchaseSchema = z.object({
   datetime: z.string().nullable(),
 });
 
+// Saldo da conta lido de um print do app do banco: atualiza o Koala Bank sem esperar o Open Finance.
+const BalanceSchema = z.object({
+  amount: z.number(),
+  datetime: z.string().nullable(),
+});
+
 const AnalysisSchema = z.object({
-  kind: z.enum(["food", "label", "scale_report", "purchase", "other"]),
+  kind: z.enum(["food", "label", "scale_report", "purchase", "balance", "other"]),
   // Texto livre no schema (o SDK transforma enums em dica); normalizado em mealOf().
   meal: z.string().nullable(),
   eaten_at: z.string().nullable(),
   items: z.array(ItemSchema),
   product: ProductSchema.nullable(),
   purchase: PurchaseSchema.nullable(),
+  balance: BalanceSchema.nullable(),
   reply: z.string(),
 });
 
@@ -99,7 +106,8 @@ Como estimar:
 - water_ml é o volume de bebidas não alcoólicas (água, café, chá, suco, refrigerante, leite). Para comida e bebida alcoólica, 0. Água pura tem kcal 0.
 
 Outros campos:
-- kind: "food" quando a mensagem relata algo que ele comeu ou bebeu. "label" quando a imagem é a tabela nutricional (rótulo) de um produto e ele não diz que comeu: ele está cadastrando o produto. "scale_report" quando a imagem é um print de relatório de balança de bioimpedância (peso, gordura, músculo; o app OKOK costuma estar em chinês), e não comida. "purchase" quando a imagem é um print de notificação ou comprovante de um gasto dele (compra aprovada no cartão, Pix enviado, pagamento no débito; C6 Bank, Mercado Pago e outros), ou quando ele conta em texto um gasto em dinheiro ("gastei 40 no cartão na padaria"), sem relatar que comeu ou bebeu. "other" para o resto: perguntas, conversa, foto sem comida. Em "label", "scale_report", "purchase" e "other", items fica vazio.
+- kind: "food" quando a mensagem relata algo que ele comeu ou bebeu. "label" quando a imagem é a tabela nutricional (rótulo) de um produto e ele não diz que comeu: ele está cadastrando o produto. "scale_report" quando a imagem é um print de relatório de balança de bioimpedância (peso, gordura, músculo; o app OKOK costuma estar em chinês), e não comida. "purchase" quando a imagem é um print de notificação ou comprovante de um gasto dele (compra aprovada no cartão, Pix enviado, pagamento no débito; C6 Bank, Mercado Pago e outros), ou quando ele conta em texto um gasto em dinheiro ("gastei 40 no cartão na padaria"), sem relatar que comeu ou bebeu. "other" para o resto: perguntas, conversa, foto sem comida. "balance" quando a imagem é um print da tela de saldo ou do extrato da conta corrente dele no app do banco (C6 Bank), com o saldo em reais em destaque, e ele não está relatando uma compra específica. Em "label", "scale_report", "purchase", "balance" e "other", items fica vazio.
+- balance: preencha só em "balance"; nos outros casos, null. amount: o saldo da conta em reais, exatamente como aparece em destaque (não é limite de cartão, nem cheque especial, nem valor de fatura, nem saldo de cofrinho ou investimento). datetime: a hora em que o print foi tirado, no formato YYYY-MM-DDTHH:MM, horário de São Paulo, usando o relógio da barra de status do celular com a data de hoje; se não aparecer relógio, null. Print de fatura ou de limite do cartão não é "balance": responda em "other" que por enquanto você só atualiza o saldo da conta. Em "balance", reply é uma frase curta dizendo o saldo que você leu.
 - purchase: preencha só em "purchase"; nos outros casos, null. amount: o valor exato em reais, como aparece (em compra parcelada, o valor total da compra, não o da parcela). merchant: o nome da loja ou de quem recebeu, curto e legível ("Padaria Sonho de Minas", "Posto São Roque"); se não aparecer, o que ele disser, ou "Compra". method: "credit" para compra no cartão de crédito; "account" para Pix enviado, débito ou qualquer coisa que sai do saldo da conta. Na dúvida, "credit" (ele paga quase tudo no crédito). installments: número de parcelas; 1 se for à vista ou não aparecer. datetime: a data e a hora do gasto no formato YYYY-MM-DDTHH:MM, horário de São Paulo, se o print mostrar (hora da notificação, "hoje às 13:02") ou ele disser; se aparecer só a hora, use a data de hoje; se não aparecer nada ("agora", "há 2 min" ou sem hora), null. Dinheiro recebido (Pix recebido, salário) não é "purchase": responda em "other" que isso o banco mostra sozinho. Em "purchase", reply é uma frase curta dizendo o que você leu.
 - product: preencha quando a imagem mostra uma tabela nutricional legível, seja em "label" ou em "food" (quando ele diz que comeu aquilo). Use a coluna de 100 g ou 100 ml; se só houver a da porção, converta para 100. name: tipo + marca + variante, pela descrição dele ou pela embalagem ("Iogurte Nestlé batido zero"). category: o tipo genérico, curto e em minúsculas ("iogurte", "pão de forma", "aveia", "requeijão"); se a lista de produtos já tem um do mesmo tipo, repita exatamente a categoria dele. serving_desc e serving_g: a porção do rótulo ("2 fatias", 50). keep_existing: true só se ele disser que vai continuar usando também o produto anterior do mesmo tipo; senão false. Em qualquer outro caso, product é null.
 - Produtos da lista "Produtos em casa": quando ele citar um deles, mesmo de forma genérica ("um copo de iogurte", "pão de forma"), calcule com os valores do rótulo, proporcionais à quantidade, e use o nome do produto na descrição. Se ele não disser o peso, "um copo", "uma porção" e afins valem a porção do rótulo. Se ele disser que um produto acabou, responda em "other" que ele pode marcar em /produtos.
@@ -340,8 +348,22 @@ function validPurchase(p: z.infer<typeof PurchaseSchema> | null): Purchase {
 
 export type Purchase = { amount: number; merchant: string; method: "credit" | "account"; installments: number; date: string; time: string };
 
+/** Confere o saldo lido pelo Claude; sem hora válida (ou fora das últimas 48 h), vale agora. */
+function validBalance(b: z.infer<typeof BalanceSchema> | null): Balance {
+  if (!b || !Number.isFinite(b.amount) || Math.abs(b.amount) >= 10_000_000) throw new Error("Não consegui ler o saldo. Mande um print em que o valor apareça inteiro.");
+  let when = b.datetime && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(b.datetime) ? b.datetime : null;
+  if (when) {
+    const ts = Date.parse(`${when}:00-03:00`);
+    if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || ts < Date.now() - 2 * 86_400_000) when = null;
+  }
+  return { amount: Math.round(b.amount * 100) / 100, date: when ? when.slice(0, 10) : null, time: when ? when.slice(11, 16) : null };
+}
+
+export type Balance = { amount: number; date: string | null; time: string | null };
+
 export type FoodResult =
   | { kind: "saved"; html: string }
+  | { kind: "balance"; balance: Balance }
   | { kind: "purchase"; purchase: Purchase; note: string }
   | { kind: "product"; html: string; productId: string }
   | { kind: "scale_report" }
@@ -355,6 +377,7 @@ export async function logFood(text: string, image: FoodImage | null, messageId: 
   const analysis = await analyze(text, image, goals, before, products);
 
   if (analysis.kind === "scale_report") return { kind: "scale_report" };
+  if (analysis.kind === "balance") return { kind: "balance", balance: validBalance(analysis.balance) };
   if (analysis.kind === "purchase") return { kind: "purchase", purchase: validPurchase(analysis.purchase), note: analysis.reply };
   if (analysis.kind === "other") return { kind: "other", html: `💬 ${escapeHtml(analysis.reply)}` };
   if (analysis.kind === "label") {

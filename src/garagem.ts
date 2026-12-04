@@ -161,6 +161,33 @@ export async function lancarGasto(
   return { id: x.id, html: linhas.join("\n") };
 }
 
+/**
+ * Informa ao Koala Bank o saldo da conta lido de um print. Ele vale no lugar do
+ * saldo do Open Finance até o banco atualizar de novo.
+ */
+export async function informarSaldo(valor: number, data: string | null, hora: string | null): Promise<string> {
+  const r = await chamar<{ saldo: { valor: number; em: number }; resumo: Resumo }>("POST", "/api/saldo", data && hora ? { valor, data, hora } : { valor });
+  const h = r.resumo.hoje;
+  const quando = new Intl.DateTimeFormat("pt-BR", { timeZone: config.timeZone, hour: "2-digit", minute: "2-digit" }).format(new Date(r.saldo.em));
+  const linhas = [`🏦 <b>Saldo da conta: ${brl(r.saldo.valor)}</b> (às ${quando})`, "Atualizado no Koala Bank. Vale até o banco atualizar de novo."];
+  if (h) {
+    linhas.push(
+      "",
+      h.podeGastar < 0
+        ? `⚠️ Faltam ${brl(-h.podeGastar)} para as contas até ${diaMes(h.ate)}.`
+        : `Pode gastar ${brl(h.podeGastar)} até ${diaMes(h.ate)} (${brl(h.porDia)} por dia).`,
+    );
+    const g = h.guardar;
+    if (g.agora > 0) linhas.push(`Cabe separar ${brl(g.agora)} para a reserva agora${g.depois > 0 ? ` (faltam ${brl(g.faltamSemana)} na semana)` : ""}.`);
+    else if (g.faltamSemana > 0) linhas.push("Hoje não cabe separar para a reserva sem apertar as contas.");
+  }
+  return linhas.join("\n");
+}
+
+export async function desfazerSaldo(): Promise<void> {
+  await chamar("DELETE", "/api/saldo");
+}
+
 export async function desfazerGasto(id: string): Promise<boolean> {
   const r = await chamar<{ removido: boolean }>("DELETE", `/api/gastos/${encodeURIComponent(id)}`);
   return r.removido;

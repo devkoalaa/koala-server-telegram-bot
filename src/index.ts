@@ -22,6 +22,8 @@ import {
   avisosOpenFinance,
   garagemAtivo,
   desfazerGasto,
+  desfazerSaldo,
+  informarSaldo,
   lancarGasto,
   lembreteSemana,
 } from "./garagem.ts";
@@ -99,6 +101,7 @@ bot.command(["start", "help"], (ctx) =>
       "",
       "🍽️ Mande o que comeu ou bebeu, em texto ou foto (com ou sem descrição), para registrar no diário.",
       "💳 Mande o print da notificação de uma compra ou Pix (ou escreva o gasto) para lançar no Koala Bank na hora.",
+      "🏦 Mande o print do saldo da conta para atualizar o Koala Bank sem esperar o banco.",
       "📦 Mande a foto da tabela nutricional de um produto para cadastrar; depois é só citar ele.",
       "⚖️ Mande o print do relatório da balança (de preferência como arquivo) para salvar no Koala Fit.",
     ].join("\n"),
@@ -297,6 +300,13 @@ async function registerFood(
     if (result.kind === "scale_report") {
       if (onScaleReport) return await onScaleReport(status);
       await status.edit("⚖️ Isso parece um relatório da balança.");
+    } else if (result.kind === "balance") {
+      // Print do saldo da conta: atualiza o Koala Bank sem esperar o Open Finance.
+      if (!garagemAtivo()) await status.edit(SEM_GARAGEM);
+      else {
+        const b = result.balance;
+        await status.edit(await informarSaldo(b.amount, b.date, b.time), new InlineKeyboard().text("↩️ Desfazer", "saldo-undo"));
+      }
     } else if (result.kind === "purchase") {
       // Print de notificação de compra (ou gasto contado em texto): vai para o Koala Bank.
       if (!garagemAtivo()) {
@@ -364,6 +374,14 @@ bot.on(["message:photo", "message:document"], async (ctx) => {
     ).catch((err) => console.error("Falha no registro de comida:", err));
   });
 });
+
+bot.callbackQuery("saldo-undo", (ctx) =>
+  withErrors(ctx, async () => {
+    await desfazerSaldo();
+    await ctx.answerCallbackQuery({ text: "Desfeito" });
+    await ctx.editMessageText("↩️ Desfeito: o Koala Bank voltou a usar o saldo lido do banco.");
+  }),
+);
 
 bot.callbackQuery(/^gasto-undo:(g\d+)$/, (ctx) =>
   withErrors(ctx, async () => {
