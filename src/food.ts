@@ -53,13 +53,24 @@ const ProductSchema = z.object({
   keep_existing: z.boolean(),
 });
 
+// Gasto lido de um print de notificação do banco (ou contado em texto): vai para o Koala Bank.
+const PurchaseSchema = z.object({
+  amount: z.number(),
+  merchant: z.string(),
+  // "credit" = cartão de crédito; "account" = saiu da conta (Pix ou débito).
+  method: z.string(),
+  installments: z.number(),
+  datetime: z.string().nullable(),
+});
+
 const AnalysisSchema = z.object({
-  kind: z.enum(["food", "label", "scale_report", "other"]),
+  kind: z.enum(["food", "label", "scale_report", "purchase", "other"]),
   // Texto livre no schema (o SDK transforma enums em dica); normalizado em mealOf().
   meal: z.string().nullable(),
   eaten_at: z.string().nullable(),
   items: z.array(ItemSchema),
   product: ProductSchema.nullable(),
+  purchase: PurchaseSchema.nullable(),
   reply: z.string(),
 });
 
@@ -88,7 +99,8 @@ Como estimar:
 - water_ml é o volume de bebidas não alcoólicas (água, café, chá, suco, refrigerante, leite). Para comida e bebida alcoólica, 0. Água pura tem kcal 0.
 
 Outros campos:
-- kind: "food" quando a mensagem relata algo que ele comeu ou bebeu. "label" quando a imagem é a tabela nutricional (rótulo) de um produto e ele não diz que comeu: ele está cadastrando o produto. "scale_report" quando a imagem é um print de relatório de balança de bioimpedância (peso, gordura, músculo; o app OKOK costuma estar em chinês), e não comida. "other" para o resto: perguntas, conversa, foto sem comida. Em "label", "scale_report" e "other", items fica vazio.
+- kind: "food" quando a mensagem relata algo que ele comeu ou bebeu. "label" quando a imagem é a tabela nutricional (rótulo) de um produto e ele não diz que comeu: ele está cadastrando o produto. "scale_report" quando a imagem é um print de relatório de balança de bioimpedância (peso, gordura, músculo; o app OKOK costuma estar em chinês), e não comida. "purchase" quando a imagem é um print de notificação ou comprovante de um gasto dele (compra aprovada no cartão, Pix enviado, pagamento no débito; C6 Bank, Mercado Pago e outros), ou quando ele conta em texto um gasto em dinheiro ("gastei 40 no cartão na padaria"), sem relatar que comeu ou bebeu. "other" para o resto: perguntas, conversa, foto sem comida. Em "label", "scale_report", "purchase" e "other", items fica vazio.
+- purchase: preencha só em "purchase"; nos outros casos, null. amount: o valor exato em reais, como aparece (em compra parcelada, o valor total da compra, não o da parcela). merchant: o nome da loja ou de quem recebeu, curto e legível ("Padaria Sonho de Minas", "Posto São Roque"); se não aparecer, o que ele disser, ou "Compra". method: "credit" para compra no cartão de crédito; "account" para Pix enviado, débito ou qualquer coisa que sai do saldo da conta. Na dúvida, "credit" (ele paga quase tudo no crédito). installments: número de parcelas; 1 se for à vista ou não aparecer. datetime: a data e a hora do gasto no formato YYYY-MM-DDTHH:MM, horário de São Paulo, se o print mostrar (hora da notificação, "hoje às 13:02") ou ele disser; se aparecer só a hora, use a data de hoje; se não aparecer nada ("agora", "há 2 min" ou sem hora), null. Dinheiro recebido (Pix recebido, salário) não é "purchase": responda em "other" que isso o banco mostra sozinho. Em "purchase", reply é uma frase curta dizendo o que você leu.
 - product: preencha quando a imagem mostra uma tabela nutricional legível, seja em "label" ou em "food" (quando ele diz que comeu aquilo). Use a coluna de 100 g ou 100 ml; se só houver a da porção, converta para 100. name: tipo + marca + variante, pela descrição dele ou pela embalagem ("Iogurte Nestlé batido zero"). category: o tipo genérico, curto e em minúsculas ("iogurte", "pão de forma", "aveia", "requeijão"); se a lista de produtos já tem um do mesmo tipo, repita exatamente a categoria dele. serving_desc e serving_g: a porção do rótulo ("2 fatias", 50). keep_existing: true só se ele disser que vai continuar usando também o produto anterior do mesmo tipo; senão false. Em qualquer outro caso, product é null.
 - Produtos da lista "Produtos em casa": quando ele citar um deles, mesmo de forma genérica ("um copo de iogurte", "pão de forma"), calcule com os valores do rótulo, proporcionais à quantidade, e use o nome do produto na descrição. Se ele não disser o peso, "um copo", "uma porção" e afins valem a porção do rótulo. Se ele disser que um produto acabou, responda em "other" que ele pode marcar em /produtos.
 - meal: uma destas refeições, escrita igual: ${MEALS.join(", ")}. Se ele disser a refeição ("no almoço"), use a dele. Senão, deduza pela hora só para comida de refeição e para o que vem junto dela (sobremesa, café ou suco logo depois). Use null (aparece como "Outros") para: bebida alcoólica, água, e item avulso mandado sozinho fora de uma refeição, como um belisco ou uma bebida bem depois de a refeição daquele horário já ter sido registrada.
@@ -303,8 +315,34 @@ function validEatenAt(value: string | null): string | null {
   return value;
 }
 
+/** Confere o gasto lido pelo Claude; sem data e hora válidas, vale agora (São Paulo). */
+function validPurchase(p: z.infer<typeof PurchaseSchema> | null): Purchase {
+  if (!p) throw new Error("Não consegui ler o valor do gasto. Mande um print mais nítido ou escreva o valor.");
+  const amount = Math.round(p.amount * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0 || amount >= 100_000) throw new Error(`Valor do gasto fora do esperado: ${String(p.amount)}`);
+  const installments = Number.isInteger(p.installments) && p.installments >= 1 && p.installments <= 24 ? p.installments : 1;
+  // Mesma janela do Koala Bank: nem no futuro, nem mais velho que 6 dias.
+  let when = p.datetime && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(p.datetime) ? p.datetime : null;
+  if (when) {
+    const ts = Date.parse(`${when}:00-03:00`);
+    if (!Number.isFinite(ts) || ts > Date.now() + 5 * 60_000 || ts < Date.now() - 6 * 86_400_000) when = null;
+  }
+  when ??= new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 16);
+  return {
+    amount,
+    merchant: p.merchant.trim().slice(0, 80) || "Compra",
+    method: p.method === "account" ? "account" : "credit",
+    installments: p.method === "account" ? 1 : installments,
+    date: when.slice(0, 10),
+    time: when.slice(11, 16),
+  };
+}
+
+export type Purchase = { amount: number; merchant: string; method: "credit" | "account"; installments: number; date: string; time: string };
+
 export type FoodResult =
   | { kind: "saved"; html: string }
+  | { kind: "purchase"; purchase: Purchase; note: string }
   | { kind: "product"; html: string; productId: string }
   | { kind: "scale_report" }
   | { kind: "other"; html: string };
@@ -317,6 +355,7 @@ export async function logFood(text: string, image: FoodImage | null, messageId: 
   const analysis = await analyze(text, image, goals, before, products);
 
   if (analysis.kind === "scale_report") return { kind: "scale_report" };
+  if (analysis.kind === "purchase") return { kind: "purchase", purchase: validPurchase(analysis.purchase), note: analysis.reply };
   if (analysis.kind === "other") return { kind: "other", html: `💬 ${escapeHtml(analysis.reply)}` };
   if (analysis.kind === "label") {
     if (!analysis.product) throw new Error("Não consegui ler a tabela nutricional. Tente uma foto mais de perto.");

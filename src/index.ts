@@ -24,6 +24,8 @@ import {
   desfazerAporte,
   fundoMessage,
   garagemAtivo,
+  desfazerGasto,
+  lancarGasto,
   lembreteSemana,
   reservaMessage,
   pagarParcela,
@@ -110,6 +112,7 @@ bot.command(["start", "help"], (ctx) =>
       "",
       "💰 Koala Bank: /agora, /reserva, /fundo, /guardar, /retirar e /parcela.",
       "🍽️ Mande o que comeu ou bebeu, em texto ou foto (com ou sem descrição), para registrar no diário.",
+      "💳 Mande o print da notificação de uma compra ou Pix (ou escreva o gasto) para lançar no Koala Bank na hora.",
       "📦 Mande a foto da tabela nutricional de um produto para cadastrar; depois é só citar ele.",
       "⚖️ Mande o print do relatório da balança (de preferência como arquivo) para salvar no Koala Fit.",
     ].join("\n"),
@@ -396,6 +399,18 @@ async function registerFood(
     if (result.kind === "scale_report") {
       if (onScaleReport) return await onScaleReport(status);
       await status.edit("⚖️ Isso parece um relatório da balança.");
+    } else if (result.kind === "purchase") {
+      // Print de notificação de compra (ou gasto contado em texto): vai para o Koala Bank.
+      if (!garagemAtivo()) {
+        await status.edit(SEM_GARAGEM);
+      } else {
+        const p = result.purchase;
+        const gasto = await lancarGasto(
+          { valor: p.amount, nome: p.merchant, meio: p.method === "account" ? "conta" : "cartao", parcelas: p.installments, data: p.date, hora: p.time },
+          `tg:${messageId}`,
+        );
+        await status.edit(gasto.html, new InlineKeyboard().text("↩️ Desfazer", `gasto-undo:${gasto.id}`));
+      }
     } else if (result.kind === "other") {
       await status.edit(result.html);
     } else if (result.kind === "product") {
@@ -451,6 +466,14 @@ bot.on(["message:photo", "message:document"], async (ctx) => {
     ).catch((err) => console.error("Falha no registro de comida:", err));
   });
 });
+
+bot.callbackQuery(/^gasto-undo:(g\d+)$/, (ctx) =>
+  withErrors(ctx, async () => {
+    const removido = await desfazerGasto(ctx.match[1]);
+    await ctx.answerCallbackQuery({ text: removido ? "Desfeito" : "Já não estava lançado" });
+    await ctx.editMessageText(removido ? "↩️ Desfeito: o gasto saiu do Koala Bank." : "↩️ Nada a desfazer.");
+  }),
+);
 
 bot.callbackQuery(/^food-undo:(\d+)$/, (ctx) =>
   withErrors(ctx, async () => {

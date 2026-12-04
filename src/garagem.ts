@@ -31,6 +31,9 @@ type Reserva = {
 
 /** O retrato de hoje, igual ao card Hoje do app (planoDeHoje). null sem dados do banco. */
 type Hoje = {
+  /** Fatura aberta do cartão e limite livre, já com os gastos lançados à mão. */
+  aberta: { nome: string; total: number; vence: string } | null;
+  limiteLivre: number | null;
   saldo: number;
   /** Dia do próximo pagamento (ou 7 dias, se não há previsão). */
   ate: string;
@@ -205,6 +208,48 @@ export async function registrarAporte(valor: number, nota: string): Promise<{ ap
     linhas.push("", `<i>Quando o movimento aparecer no cofrinho ${escapeHtml(r.cofrinho.nome)}, ele é ligado a este lançamento.</i>`);
   }
   return { aporte, html: linhas.join("\n") };
+}
+
+type Gasto = { id: string; data: string; valor: number; nome: string; meio: "cartao" | "conta"; parcelas: number };
+
+/**
+ * Lança no Koala Bank um gasto lido de um print (ou contado em texto). Vale na
+ * hora para as previsões e sai sozinho quando o banco mostrar o mesmo gasto.
+ * "chave" identifica a mensagem: o mesmo print mandado duas vezes não duplica.
+ */
+export async function lancarGasto(
+  g: { valor: number; nome: string; meio: "cartao" | "conta"; parcelas: number; data: string; hora: string },
+  chave: string,
+): Promise<{ id: string; html: string }> {
+  const r = await chamar<{ gasto: Gasto; repetido: boolean; resumo: Resumo }>("POST", "/api/gastos", { ...g, chave });
+  const x = r.gasto;
+  const h = r.resumo.hoje;
+  const linhas = [
+    `${x.meio === "cartao" ? "💳" : "💸"} <b>${brl(x.valor)}</b> ${x.meio === "cartao" ? "no cartão" : "da conta"} — ${escapeHtml(x.nome || "Gasto")}` +
+      (x.parcelas > 1 ? ` (${x.parcelas}x de ${brl(Math.round((x.valor / x.parcelas) * 100) / 100)})` : "") +
+      ` · ${diaMes(x.data)} ${g.hora}`,
+    r.repetido ? "Esse gasto já estava lançado; não dupliquei." : "Lançado no Koala Bank. Quando o banco mostrar, este lançamento sai sozinho.",
+  ];
+  if (h) {
+    linhas.push("");
+    if (x.meio === "cartao") {
+      if (h.aberta) linhas.push(`${escapeHtml(h.aberta.nome)}: ~${brl(h.aberta.total)} · vence ${diaMes(h.aberta.vence)}`);
+      if (h.limiteLivre !== null) linhas.push(`Limite livre: ${brl(h.limiteLivre)}`);
+    } else {
+      linhas.push(`Na conta: ${brl(h.saldo)}`);
+    }
+    linhas.push(
+      h.podeGastar < 0
+        ? `⚠️ Faltam ${brl(-h.podeGastar)} para as contas até ${diaMes(h.ate)}.`
+        : `Pode gastar ${brl(h.podeGastar)} até ${diaMes(h.ate)} (${brl(h.porDia)} por dia).`,
+    );
+  }
+  return { id: x.id, html: linhas.join("\n") };
+}
+
+export async function desfazerGasto(id: string): Promise<boolean> {
+  const r = await chamar<{ removido: boolean }>("DELETE", `/api/gastos/${encodeURIComponent(id)}`);
+  return r.removido;
 }
 
 export async function desfazerAporte(id: string): Promise<void> {
