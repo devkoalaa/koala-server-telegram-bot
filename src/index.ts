@@ -1,3 +1,5 @@
+// Primeiro de tudo: o filtro que tira segredos do log (ver log.ts).
+import "./log.ts";
 import { Bot, InlineKeyboard, type Context } from "grammy";
 import { config } from "./config.ts";
 import { askClaude, claudeBusy, splitMessage } from "./claude.ts";
